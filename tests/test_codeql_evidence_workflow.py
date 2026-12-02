@@ -16,8 +16,8 @@ class CodeqlEvidenceWorkflowTests(unittest.TestCase):
             self.text,
         )
         self.assertNotIn("security-events: write", self.text)
-        self.assertIn("github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea", self.text)
-        self.assertIn("github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea", self.text)
+        self.assertIn("github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934", self.text)
+        self.assertIn("github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934", self.text)
         self.assertIn("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", self.text)
         self.assertIn("persist-credentials: false", self.text)
 
