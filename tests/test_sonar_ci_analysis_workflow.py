@@ -5,7 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "sonar.yml"
-PINNED_SCANNER_SHA = "59202af334b4ba7b5db01b701b8e79f8b3bef0f4"
+PINNED_SCANNER_SHA = "70bad232163b09d998ea0707ee80c0ec80798c16"
 PROJECT_KEY = "pl0n3r_factory"
 
 
