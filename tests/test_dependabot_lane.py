@@ -1463,5 +1463,56 @@ class DependabotLaneCoverageTests(unittest.TestCase):
         with self.assertRaises(LaneError):
             classify(good, [manifest()], base_commit, repo="not-allowed", head=SHA)
 
+
+class FollowupContractTests(unittest.TestCase):
+    """#2278: los seguimientos nacen con contrato válido o bloqueados."""
+
+    def _create(self, repo, reason, paths=("package-lock.json",)):
+        created = []
+        def server(_repo, path, _token, *, method="GET", payload=None):
+            if method == "POST":
+                created.append(payload)
+                return {"number": 3000}
+            return {"incomplete_results": False, "total_count": 0, "items": []}
+        with patch("scripts.dependabot_lane.api", side_effect=server):
+            create_followup(repo, 77, SHA, "token", reason=reason, paths=list(paths),
+                            major_target="demo a la versión mayor 2" if reason == "major" else None)
+        return created[0]
+
+    def test_followup_bodies_pass_contract(self):
+        from scripts.aceptacion_kit import FORBIDDEN_CHECKS
+        from scripts.issue_contract_preflight import evaluate_issue_body
+        for repo in ("pl0n3r/Factory", "pl0n3r/Condor", "pl0n3r/ControlBot",
+                     "pl0n3r/AutoFactory", "pl0n3r/GrindFlow", "pl0n3r/FactoryRunner"):
+            for reason in ("stale", "workflow", "major"):
+                with self.subTest(repo=repo, reason=reason):
+                    issue = self._create(repo, reason)
+                    result = evaluate_issue_body(issue["body"])
+                    targets = {row["target"] for row in result["criteria"]}
+                    self.assertFalse(targets & FORBIDDEN_CHECKS)
+                    self.assertEqual(targets, {lane.FOLLOWUP_ACCEPTANCE_CHECKS[repo.lower()]})
+                    self.assertIn("estado: disponible", issue["labels"])
+                    self.assertNotIn("estado: bloqueado", issue["labels"])
+
+    def test_followup_map_never_uses_forbidden_checks(self):
+        from scripts.aceptacion_kit import FORBIDDEN_CHECKS
+        self.assertFalse(set(lane.FOLLOWUP_ACCEPTANCE_CHECKS.values()) & FORBIDDEN_CHECKS)
+        self.assertTrue(all(key == key.lower() for key in lane.FOLLOWUP_ACCEPTANCE_CHECKS))
+
+    def test_unknown_repo_followup_is_born_blocked(self):
+        issue = self._create("pl0n3r/brvtal", "stale")
+        self.assertIn("estado: bloqueado", issue["labels"])
+        self.assertNotIn("estado: disponible", issue["labels"])
+        self.assertNotIn('"target":"Validar"', issue["body"])
+        self.assertIn("Contrato pendiente", issue["body"])
+
+    def test_invalid_generated_body_is_born_blocked(self):
+        from scripts.issue_contract_preflight import IssueContractPreflightError
+        with patch("scripts.issue_contract_preflight.evaluate_issue_body",
+                   side_effect=IssueContractPreflightError("acceptance_invalid", "x")):
+            issue = self._create("pl0n3r/GrindFlow", "stale")
+        self.assertIn("estado: bloqueado", issue["labels"])
+        self.assertIn("acceptance_invalid", issue["body"])
+
 if __name__ == "__main__":
     unittest.main()

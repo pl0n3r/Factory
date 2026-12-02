@@ -45,6 +45,19 @@ CANONICAL_CI_GATES = {
 }
 
 
+# Check de aceptación de los issues de seguimiento (stale/workflow/major).
+# Nunca puede ser un check prohibido por aceptacion_kit (p. ej. "Validar").
+# Un repo fuera del mapa produce un seguimiento bloqueado, nunca disponible.
+FOLLOWUP_ACCEPTANCE_CHECKS = {
+    "pl0n3r/factory": "Tests de scripts",
+    "pl0n3r/condor": "Pruebas de contrato e integración",
+    "pl0n3r/controlbot": "Pruebas de contrato e integración",
+    "pl0n3r/autofactory": "Validate / Pruebas y smoke Chrome",
+    "pl0n3r/grindflow": "validate",
+    "pl0n3r/factoryrunner": "validate",
+}
+
+
 # Solo el workflow nativo del consumidor auditado puede recibir CI post-squash.
 # Ampliar el mapa exige verificar que workflow_dispatch ejecuta gates reales.
 POST_MERGE_CI = {
@@ -422,6 +435,25 @@ def create_followup(repo: str, number: int, head: str, token: str, *, reason: st
             if type(issue_number) is not int:
                 raise LaneError("Issue de seguimiento inválido")
             return issue_number
+    if reason == "postmerge":
+        # La identidad proviene solo del mapa cerrado, no de metadatos del PR.
+        postmerge_target = POST_MERGE_CI.get(repo.casefold())
+        if postmerge_target is None:
+            raise LaneError("Seguimiento posfusión para consumidor no autorizado")
+        workflow_name, run_name, required_job = postmerge_target
+        acceptance_target: str | None = required_job
+    else:
+        acceptance_target = FOLLOWUP_ACCEPTANCE_CHECKS.get(repo.casefold())
+    acceptance = (
+        "<!-- factory-acceptance "
+        + json.dumps({"version": 1, "criteria": [
+            {"id": "AC-01", "kind": "check", "target": acceptance_target}]},
+            ensure_ascii=False, separators=(",", ":"))
+        + " -->\n"
+        if acceptance_target is not None else
+        "Sin check de aceptación autorizado para este repositorio: "
+        "el dueño debe completar el contrato.\n"
+    )
     title = (
         f"Actualizar {major_target or 'dependencias'} (Dependabot PR #{number})"
         if reason == "major" else
@@ -441,8 +473,8 @@ def create_followup(repo: str, number: int, head: str, token: str, *, reason: st
         "### Fuera de alcance\nOmitir branch protection o checks de calidad.\n"
         "### Criterios de aceptación\n- [ ] [AC-01] Actualización revisada y checks requeridos verdes.\n"
         "\n### Contrato ejecutable\n"
-        '<!-- factory-acceptance {"version":1,"criteria":[{"id":"AC-01","kind":"check","target":"Validar"}]} -->\n'
-        "\n### Rutas reclamadas\n"
+        + acceptance
+        + "\n### Rutas reclamadas\n"
         + "".join(f"- `{path}`\n" for path in paths)
         + "\n<!-- factory-plan-task "
         + json.dumps({
@@ -453,14 +485,7 @@ def create_followup(repo: str, number: int, head: str, token: str, *, reason: st
         + " -->\n"
     )
     if reason == "postmerge":
-        # La identidad proviene solo del mapa cerrado, no de metadatos del PR.
-        postmerge_target = POST_MERGE_CI.get(repo.casefold())
-        if postmerge_target is None:
-            raise LaneError("Seguimiento posfusión para consumidor no autorizado")
-        workflow_name, run_name, required_job = postmerge_target
         # El issue se puede reabrir/revalidar sin intentar un segundo merge.
-        body = body.replace('"target":"Validar"',
-                            '"target":' + json.dumps(required_job, ensure_ascii=False))
         body += (
             f"\n### Recuperación posfusión (sin nuevo squash)\n"
             f"SHA fusionado: {merge_sha}\nCausa sanitizada: {failure}\n"
@@ -470,9 +495,24 @@ def create_followup(repo: str, number: int, head: str, token: str, *, reason: st
             "Si main avanzó, mantener bloqueo y no atribuir CI ajeno. "
             "Nunca volver a fusionar el PR.\n"
         )
+    # Fail-closed: solo nace disponible si el validador canónico lo acepta.
+    # Import diferido: classify debe seguir funcionando con solo este archivo.
+    if __package__:
+        from scripts.issue_contract_preflight import IssueContractPreflightError, evaluate_issue_body
+    else:
+        from issue_contract_preflight import IssueContractPreflightError, evaluate_issue_body
+    try:
+        evaluate_issue_body(body)
+        state = "estado: disponible" if acceptance_target is not None else "estado: bloqueado"
+    except IssueContractPreflightError as exc:
+        state = "estado: bloqueado"
+        body += (
+            f"\n### Contrato pendiente\nEl contrato generado no pasa el validador ({exc.code}). "
+            "Queda bloqueado hasta que el dueño lo complete.\n"
+        )
     issue = api(repo, f"/repos/{repo}/issues", token, method="POST", payload={
         "title": title, "body": body,
-        "labels": ["tipo: mejora", "prioridad: media", "estado: disponible", "rol: seguridad", "rol: qa"],
+        "labels": ["tipo: mejora", "prioridad: media", state, "rol: seguridad", "rol: qa"],
     })
     number_created = issue.get("number") if isinstance(issue, dict) else None
     if type(number_created) is not int:
