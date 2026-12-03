@@ -162,21 +162,28 @@ def observe(reader, policy_sha):
     result = {"version": 1, "scope": list(REPOSITORIES), "policy_sha": None,
               "started_at": started, "writes": 0, "authority": "unchanged",
               "capacity": None, "counts": None, "fingerprints": None}
+    phase, repo = "read", None
     try:
         if not isinstance(policy_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", policy_sha):
             raise ObservationError("policy_sha_unknown")
         result["policy_sha"] = policy_sha
         reader.budget()
-        first = {repo: capture(reader, repo) for repo in REPOSITORIES}
+        first = {}
+        for repo in REPOSITORIES:
+            first[repo] = capture(reader, repo)
+        repo = None
         reader.budget()
         reports, hashes = [], {}
         for repo in REPOSITORIES:
+            phase = "read"
             identity, pages = capture(reader, repo)
+            phase = "stability"
             if identity != first[repo][0]:
                 raise ObservationError("repository_identity_drift")
             stable = require_stable_github_sweeps(repo, first[repo][1], pages)
             reports.append(stable)
             hashes[repo] = fingerprint([identity, stable])
+        phase, repo = "assembly", None
         budget = reader.budget()
         reader.check_window()
         diagnosis = diagnose_queue(assemble_inventory(reports, None, budget))
@@ -190,8 +197,12 @@ def observe(reader, policy_sha):
         reason = str(error)
         result.update(status="DEFERRED" if reason in ("low_quota", "http_rate_limited")
                       else "UNKNOWN", reason=reason)
-    except (GitHubPageError, SnapshotError, QueueHealthError):
-        result.update(status="UNKNOWN", reason="incomplete_or_unstable_inventory")
+    except (GitHubPageError, SnapshotError, QueueHealthError) as error:
+        # Only closed categories and the canonical loop identity may leave the observer.
+        source = ("github_page" if isinstance(error, GitHubPageError) else
+                  "snapshot" if isinstance(error, SnapshotError) else "queue_health")
+        result.update(status="UNKNOWN", reason="incomplete_or_unstable_inventory",
+                      diagnostic={"phase": phase, "source": source, "repo": repo})
     except (OSError, ValueError, RecursionError):
         result.update(status="UNKNOWN", reason="transport_or_payload_failure")
     result["finished_at"] = utc_now()
