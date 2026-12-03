@@ -15,6 +15,10 @@ from scripts.salud_cola_global_observar import (
     GitHubReader, NoRedirect, ObservationError, REPOSITORIES, ROOT, main, observe,
 )
 
+from scripts.salud_cola import QueueHealthError
+from scripts.salud_cola_github import GitHubPageError
+from scripts.salud_cola_snapshot import SnapshotError
+
 SHA = "a" * 40
 
 
@@ -90,6 +94,7 @@ class GlobalQueueObserverTests(unittest.TestCase):
         fixture = Fixture()
         result = observe(GitHubReader("fixture-token", opener=fixture), SHA)
         self.assertEqual(result["status"], "OBSERVED_GLOBAL_ONLY")
+        self.assertNotIn("diagnostic", result)
         self.assertEqual(result["open_total"], 107)
         self.assertEqual(result["available_total"], 102)
         self.assertEqual(set(result["fingerprints"]), set(REPOSITORIES))
@@ -111,6 +116,38 @@ class GlobalQueueObserverTests(unittest.TestCase):
                 self.assertEqual(result["writes"], 0)
                 self.assertNotIn("PRIVATE-FIXTURE", json.dumps(result))
                 self.assertNotIn("available_total", result)
+
+    def assert_inventory_failure(self, result, phase, source, repo):
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["reason"], "incomplete_or_unstable_inventory")
+        self.assertEqual(result["diagnostic"], {"phase": phase, "source": source, "repo": repo})
+        for key in ("counts", "fingerprints", "capacity"):
+            self.assertIsNone(result[key])
+        for key in ("open_total", "available_total", "blocked_causes"):
+            self.assertNotIn(key, result)
+        self.assertEqual(result["writes"], 0)
+        self.assertEqual(result["authority"], "unchanged")
+        for secret in ("PRIVATE-FIXTURE", "fixture-token", "example.test", "private-fixture"):
+            self.assertNotIn(secret, json.dumps(result))
+
+    def test_diagnostic_distinguishes_read_stability_and_assembly(self):
+        for variant, phase in (("invalid_link", "read"), ("drift", "stability")):
+            with self.subTest(variant=variant):
+                fixture = Fixture(variant)
+                result = observe(GitHubReader("fixture-token", opener=fixture), SHA)
+                self.assert_inventory_failure(result, phase, "github_page", "Factory")
+                self.assertTrue(all(method == "GET" for method, _ in fixture.calls))
+        for target, error, phase, source, repo in (
+                ("parse_github_issue_page", GitHubPageError, "read", "github_page", REPOSITORIES[0]),
+                ("assemble_inventory", SnapshotError, "assembly", "snapshot", None),
+                ("diagnose_queue", QueueHealthError, "assembly", "queue_health", None)):
+            with self.subTest(target=target), patch(
+                    "scripts.salud_cola_global_observar." + target,
+                    side_effect=error("PRIVATE-FIXTURE https://example.test/fixture-token")):
+                fixture = Fixture()
+                result = observe(GitHubReader("fixture-token", opener=fixture), SHA)
+                self.assert_inventory_failure(result, phase, source, repo)
+                self.assertTrue(all(method == "GET" for method, _ in fixture.calls))
 
     def test_scheduled_global_observer_is_get_only(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/salud-cola.yml").read_text()
